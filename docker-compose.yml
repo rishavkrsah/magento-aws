@@ -1,0 +1,231 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────
+#  Networks
+# ─────────────────────────────────────────────
+networks:
+  magento_net:
+    driver: bridge
+    internal: false   # only nginx is exposed; others use this internal net
+
+# ─────────────────────────────────────────────
+#  Named Volumes  (data survives docker compose down)
+# ─────────────────────────────────────────────
+volumes:
+  mysql_data:
+  magento_var:
+  magento_media:
+  magento_static:
+  magento_generated:
+  elasticsearch_data:
+  redis_data:
+
+# ─────────────────────────────────────────────
+#  Services
+# ─────────────────────────────────────────────
+services:
+
+  # ── 1. MySQL ────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: magento_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE:      ${MYSQL_DATABASE}
+      MYSQL_USER:          ${MYSQL_USER}
+      MYSQL_PASSWORD:      ${MYSQL_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/my.cnf:/etc/mysql/conf.d/my.cnf:ro
+    networks:
+      - magento_net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ── 2. Redis ────────────────────────────────
+  redis:
+    image: redis:8.0-alpine
+    container_name: magento_redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 64mb --maxmemory-policy allkeys-lru --save ""
+    volumes:
+      - redis_data:/data
+    networks:
+      - magento_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 80M
+
+  # ── 3. Elasticsearch ────────────────────────
+  elasticsearch:
+    image: elasticsearch:7.17.20
+    container_name: magento_elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms128m -Xmx128m     # keep heap tiny on t2/t3.micro
+      - xpack.security.enabled=false
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - magento_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+
+  # ── 4. PHP-FPM / Magento application ────────
+  php-fpm:
+    build:
+      context: ./php-fpm
+      dockerfile: Dockerfile
+    container_name: magento_phpfpm
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PHP_MEMORY_LIMIT: 756M
+    volumes:
+      - ./magento:/var/www/html:delegated
+      - magento_var:/var/www/html/var
+      - magento_media:/var/www/html/pub/media
+      - magento_static:/var/www/html/pub/static
+      - magento_generated:/var/www/html/generated
+      - ./php-fpm/www.conf:/usr/local/etc/php-fpm.d/www.conf:ro
+      - ./php-fpm/php.ini:/usr/local/etc/php/conf.d/99-magento.ini:ro
+    networks:
+      - magento_net
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "php-fpm -t || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  # ── 5. Cron (Magento cron groups) ───────────
+  cron:
+    build:
+      context: ./php-fpm
+      dockerfile: Dockerfile
+    container_name: magento_cron
+    restart: unless-stopped
+    command: ["/bin/sh", "-c", "while true; do php /var/www/html/bin/magento cron:run; sleep 60; done"]
+    env_file: .env
+    volumes:
+      - ./magento:/var/www/html:delegated
+      - magento_var:/var/www/html/var
+      - magento_media:/var/www/html/pub/media
+      - magento_static:/var/www/html/pub/static
+      - magento_generated:/var/www/html/generated
+    networks:
+      - magento_net
+    depends_on:
+      - php-fpm
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # ── 6. Varnish ──────────────────────────────
+  varnish:
+    build:
+      context: ./varnish
+      dockerfile: Dockerfile
+    container_name: magento_varnish
+    restart: unless-stopped
+    environment:
+      - VARNISH_BACKEND_HOST=php-fpm
+      - VARNISH_BACKEND_PORT=9000
+    volumes:
+      - ./varnish/default.vcl:/etc/varnish/default.vcl:ro
+    networks:
+      - magento_net
+    depends_on:
+      - php-fpm
+    healthcheck:
+      test: ["CMD-SHELL", "varnishadm ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 80M
+
+  # ── 7. NGINX ────────────────────────────────
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: magento_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+      - ./magento:/var/www/html:ro
+      - magento_media:/var/www/html/pub/media:ro
+      - magento_static:/var/www/html/pub/static:ro
+    networks:
+      - magento_net
+    depends_on:
+      - varnish
+      - php-fpm
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  # ── 8. phpMyAdmin ───────────────────────────
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: magento_phpmyadmin
+    restart: unless-stopped
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+      PMA_ABSOLUTE_URI: https://test.dyna.com/pma/
+    networks:
+      - magento_net
+    depends_on:
+      mysql:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 64M

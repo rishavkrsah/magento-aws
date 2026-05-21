@@ -1,0 +1,11 @@
+# Secrets — NEVER commit these
+.env
+nginx/certs/
+nginx/conf.d/.htpasswd
+
+# Magento application files (installed at runtime)
+magento/
+
+# OS
+.DS_Store
+*.swp
