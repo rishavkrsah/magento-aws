@@ -15,8 +15,8 @@ import std;
 # Varnish receives HTTP from NGINX (port 443 → 6081),
 # and forwards cache-misses to the php-fpm NGINX listener.
 backend default {
-    .host = "php-fpm";
-    .port = "8080";          # internal NGINX port (HTTP, no TLS needed inside Docker net)
+    .host = "nginx";
+    .port = "80";          # internal NGINX port (HTTP, no TLS needed inside Docker net)
     .first_byte_timeout     = 600s;
     .connect_timeout        = 5s;
     .between_bytes_timeout  = 600s;

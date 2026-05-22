@@ -46,9 +46,10 @@ install: certs htpasswd
 	@echo "==> Installing Magento via Composer (takes 5-10 min)"
 	docker compose run --rm php-fpm bash -c "\
 	    composer create-project \
-	        --repository-url=https://repo.magento.com/ \
-	        magento/project-community-edition=2.4.7 \
-	        /var/www/html \
+        --repository-url=https://repo.magento.com/ \
+        magento/project-community-edition=2.4.7 \
+        /tmp/magento_install \
+    && cp -a /tmp/magento_install/. /var/www/html/ \
 	    && php bin/magento setup:install \
 	        --base-url=\$${MAGENTO_BASE_URL} \
 	        --base-url-secure=\$${MAGENTO_BASE_URL_SECURE} \
